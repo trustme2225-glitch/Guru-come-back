@@ -319,8 +319,8 @@ PROGRAMS.po1 = {name:"After surgery", short:"Post-op", sessions:["am","noon","pm
    steps:["Lie on your back with your leg straight.","Tighten the thigh and press the back of the knee down into the bed.","Hold 10 seconds, relax. The timer alternates left and right."]},
   {id:"po-slrh", name:"Leg raise hold (with brace)", type:"hold", hold:10, sets:10, rest:5,
    steps:["Keep the knee brace on. Lie on your back.","Tighten the thigh and lift the straight leg a little off the bed.","Hold 10 seconds, lower slowly. The timer alternates left and right."]},
-  {id:"po-bend", name:"Knee bend and hold", type:"hold", hold:5, sets:10, rest:5,
-   steps:["Lie or sit with your leg out straight.","Slide your heel towards you to bend the knee as far as is comfortable.","Hold 5 seconds, then straighten. The timer alternates left and right."]},
+  {id:"po-bend", name:"Knee bend and hold", type:"hold", prep:5, hold:5, release:5, sets:10, rest:0,
+   steps:["Lie or sit with your leg out straight.","Bend: when you hear the double beep, slowly slide your heel towards you (5 seconds).","Hold: at the high beep, hold the bend for 5 seconds. Release: at the buzzer, slowly straighten the leg (5 seconds). Then the other leg."]},
   {id:"po-side", name:"Side drag", type:"reps", reps:15, sets:1,
    steps:["Lie on your back with both legs straight.","Slide one leg out to the side, keeping the toes pointing up.","Slide it back to the middle. 15 reps each leg."]},
   {id:"po-towel", name:"Heel under towel", type:"check", both:true, reps:0,
@@ -509,13 +509,16 @@ const BUZZ = at => [0,.5,1.0].map((o,i)=>({at:at+o, dur:i===2?.9:.38, f:[180,186
 const BUZZ_LEN = 2.0;
 const sounds = {};
 // One track for the remaining sets: get ready, then hold → buzzer → rest (with 3-2-1) → next hold …
-function holdTrack(phase, rest, n){
-  return sounds[`hold${phase}-${rest}-${n}`] ||= renderWav(LEAD + n*phase + (n-1)*rest + BUZZ_LEN + .2, [
+// One track for the remaining holds: get ready, then per hold: [bend] → hold → buzzer → [release] → rest (3-2-1) → next
+function holdTrack(phase, rest, n, prep = 0, rel = 0){
+  const cyc = prep + phase + rel + rest;
+  return sounds[`hold${phase}-${rest}-${n}-${prep}-${rel}`] ||= renderWav(LEAD + n*(prep+phase+rel) + (n-1)*rest + BUZZ_LEN + .2, [
     ...[0,1,2].map(t=>({at:t, dur:.08, f:[520], vol:.6})),
     ...Array.from({length:n}, (_,i)=>{
-      const st = LEAD + i*(phase+rest), end = st + phase;
-      const ev = [{at:st, dur:.22, f:[990], vol:.7}, ...[3,2,1].map(s=>({at:end-s, dur:.07, f:[700], vol:.6})), ...BUZZ(end)];
-      if (i < n-1) ev.push(...[3,2,1].map(s=>({at:end+rest-s, dur:.08, f:[520], vol:.6})));
+      const c = LEAD + i*cyc, st = c + prep, end = st + phase;
+      const ev = [{at:st, dur:.22, f:[990], vol:.7}, ...[3,2,1].filter(x=>x<phase).map(x=>({at:end-x, dur:.07, f:[700], vol:.6})), ...BUZZ(end)];
+      if (prep) ev.push({at:c, dur:.1, f:[660], vol:.7}, {at:c+.18, dur:.1, f:[660], vol:.7});
+      if (i < n-1 && rel + rest >= 3) ev.push(...[3,2,1].map(x=>({at:c+cyc-x, dur:.08, f:[520], vol:.6})));
       return ev;
     }).flat(),
   ]);
@@ -561,11 +564,14 @@ function elapsedOf(r){ return r.paused ? r.pausedAt : (performance.now() - r.t0)
 // Where are we in the run? lead → (hold, rest) × n
 function phaseAt(r, e){
   if (e < LEAD) return {stage:"lead", left: LEAD - e, i:0};
-  const x = e - LEAD, cyc = r.dur + r.rest, i = Math.min(r.n-1, Math.floor(x/cyc)), w = x - i*cyc;
-  if (w < r.dur) return {stage:"hold", left: r.dur - w, i};
+  const P = r.prep, D = r.dur, R = r.rel, cyc = P + D + R + r.rest;
+  const x = e - LEAD, i = Math.min(r.n-1, Math.floor(x/cyc)), w = x - i*cyc;
+  if (w < P) return {stage:"prep", left: P - w, i};
+  if (w < P + D) return {stage:"hold", left: P + D - w, i};
+  if (w < P + D + R) return {stage:"release", left: P + D + R - w, i};
   return {stage:"rest", left: cyc - w, i: i+1};
 }
-const holdsCompleted = (r, e) => Math.max(0, Math.min(r.n, Math.floor((e - LEAD - r.dur)/(r.dur + r.rest)) + 1));
+const holdsCompleted = (r, e) => Math.max(0, Math.min(r.n, Math.floor((e - LEAD - (r.prep + r.dur + r.rel))/(r.prep + r.dur + r.rel + r.rest)) + 1));
 
 function startTimer(id){
   const ex = exById(id);
@@ -576,10 +582,10 @@ function startTimer(id){
   }
   if (run) stopTimer();
   const q = queueFor(ex, sess()); if (!q.length) return;
-  const dur = holdOf(ex), rest = ex.rest || state.rest, n = q.length;
-  run = {id, sess:session, q, dur, rest, n, credited:0, t0:performance.now(), paused:false, audioOk:true, lastKey:"lead"};
-  run.url = holdTrack(dur, rest, n);
-  run.total = LEAD + n*dur + (n-1)*rest;
+  const dur = holdOf(ex), rest = ex.rest ?? state.rest, n = q.length, prep = ex.prep || 0, rel = ex.release || 0;
+  run = {id, sess:session, q, dur, rest, n, prep, rel, credited:0, t0:performance.now(), paused:false, audioOk:true, lastKey:"lead"};
+  run.url = holdTrack(dur, rest, n, prep, rel);
+  run.total = LEAD + n*(prep+dur+rel) + (n-1)*rest;
   playEl(trackEl, run.url, 0).then(ok=>{ if (run) run.audioOk = ok; });
   lockScreen(true); tick(); updateActive(); updateCard(id);
 }
@@ -616,7 +622,7 @@ function tick(){
   }
   if (e >= r.total){ finishHold(); return; }
   const p = phaseAt(r, e), k = p.stage + p.i;
-  if (k !== r.lastKey){ if (p.stage==="hold") vibrate(80); r.lastKey = k; updateLegs(r.id); }
+  if (k !== r.lastKey){ if (p.stage==="hold" || p.stage==="prep") vibrate(80); r.lastKey = k; updateLegs(r.id); }
   drawRing(r.id);
   requestAnimationFrame(tick);
 }
@@ -654,9 +660,12 @@ function drawRing(id){
   if (run && run.id===id){
     const p = phaseAt(run, elapsedOf(run)), s = Math.ceil(p.left), h = run.q[Math.min(p.i, run.n-1)];
     const who = ex.both ? `set ${h.set}/${ex.sets}` : `${LEGWORD[h.leg]} ${h.set}/${ex.sets}`;
+    const tag = w => run.paused ? "paused" : w;
     if (p.stage==="lead") label = `${s}<small>${ex.both?"get ready":LEGWORD[h.leg]+" first"}</small>`;
-    else if (p.stage==="hold"){ frac = 1 - p.left/run.dur; label = `${s}<small>${run.paused?"paused":who}</small>`; }
-    else { resting = true; frac = 1 - p.left/run.rest; label = `${s}<small>${run.paused?"paused":"rest"}</small>`; }
+    else if (p.stage==="prep"){ resting = true; frac = 1 - p.left/run.prep; label = `${s}<small>${tag("bend "+(ex.both?"":LEGWORD[h.leg][0]))}</small>`; }
+    else if (p.stage==="hold"){ frac = 1 - p.left/run.dur; label = `${s}<small>${tag(run.prep?"hold":who)}</small>`; }
+    else if (p.stage==="release"){ resting = true; frac = 1 - p.left/run.rel; label = `${s}<small>${tag("release")}</small>`; }
+    else { resting = true; frac = 1 - p.left/run.rest; label = `${s}<small>${tag("rest")}</small>`; }
   }
   ring.classList.toggle("resting", resting);
   fg.style.strokeDashoffset = String(C*(1-frac));
@@ -727,7 +736,8 @@ function rxOf(ex){
     return `${ex.reps} reps${ex.both?" · 1 set":" · each leg"}`;
   }
   if (ex.type==="reps") return `${ex.reps} reps × ${ex.sets} ${ex.sets===1?"set":"sets"} · ${ex.both?"both legs together":"each leg"}`;
-  if (ex.rest) return `${ex.sets} × ${holdOf(ex)}s hold · ${ex.both?"both legs together":"alternate left/right"} · ${ex.rest}s rest`;
+  if (ex.prep || ex.release) return `${ex.sets} × (${ex.prep}s bend · ${holdOf(ex)}s hold · ${ex.release}s release) · ${ex.both?"both legs together":"alternate left/right"}`;
+  if (ex.rest != null) return `${ex.sets} × ${holdOf(ex)}s hold · ${ex.both?"both legs together":"alternate left/right"} · ${ex.rest}s rest`;
   return `${ex.sets===1?"1 hold":ex.sets+" sets ×"} ${holdOf(ex)}s${ex.sets===1?"":" hold"}${ex.hold?" (fixed)":""} · ${ex.both?"both legs together":ex.sets===1?"each leg":"alternate left/right"}`;
 }
 function cardHTML(ex, i){
@@ -846,7 +856,7 @@ function renderAll(){
   const sessDone = SL.filter(x=>sessCompleteIn(d[x], state.week)).length;
   document.getElementById("sess-count").textContent = `${sessDone}/${SL.length}`;
   document.getElementById("motto").textContent = sessDone===SL.length ? ALL_DONE : mottoFor(todayKey()+state.week);
-  const phased = list.some(e=>e.type==="hold" && !e.hold), ownRest = list.filter(e=>e.type==="hold").every(e=>e.rest);
+  const phased = list.some(e=>e.type==="hold" && !e.hold), ownRest = list.filter(e=>e.type==="hold").every(e=>e.rest != null);
   document.getElementById("phase-wrap").hidden = !phased;
   document.getElementById("rest-wrap").hidden = ownRest;
   document.getElementById("bar").style.width = (unitsDone(S)/totalUnits()*100)+"%";
